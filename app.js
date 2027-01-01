@@ -1,4 +1,4 @@
-const APP_VERSION='2.5.0'; // Verhoog dit nummer bij een nieuwe release
+const APP_VERSION='3.0.0'; // Verhoog dit nummer bij een nieuwe release
 const TZ='Europe/Amsterdam';
 const iso=d=>new Intl.DateTimeFormat('sv-SE',{timeZone:TZ}).format(d);
 const today=()=>iso(new Date());
@@ -12,10 +12,10 @@ const uid=()=>Math.random().toString(36).slice(2,10);
 
 const BUILTIN={banaan:[89,1.1],kip:[110,23],kipfilet:[110,23],whey:[400,80],aardappelen:[77,2],aardappel:[77,2],spinazie:[23,2.9],'gemengd gehakt':[250,17],ei:[143,12.6],havermout:[370,13],rijst:[130,2.7]};
 // NIEUW: weights:{} (gewicht per datum)
-const DEF={s:{kcal:1900,prot:120,w:74.5,h:174,age:34,name:'Mijn Voeding'},days:{},lib:{},weights:{},meas:{}};
+const DEF={s:{kcal:1900,prot:120,w:74.5,h:174,age:34,name:'Mijn Voeding'},days:{},lib:{},weights:{},train:{}};
 let st=JSON.parse(JSON.stringify(DEF)),date=today(),tab='today',msg='',errs=[];
 let wmsg=''; // NIEUW: foutmelding bij gewicht loggen
-let mmsg=''; // NIEUW: foutmelding bij omtrekken loggen
+let openEx={}; // NIEUW: welke krachtoefeningen zijn uitgeklapt
 
 // Opslag (IndexedDB)
 const db=new Promise((res,rej)=>{try{const r=indexedDB.open('mijnvoeding',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
@@ -67,41 +67,131 @@ function weeklyCard(){
   const max=Math.max(...r.map(x=>x.base));
   return `<div class="card"><h2>Verbruik per week</h2><div class="mut">Geschat normaal verbruik (totaal minus gelogde sport) per week (zondag), telkens over de 28 dagen daarvoor. Verandert mee als je gewichten of eten aanpast.</div><ul>${r.map(x=>`<li class="e"><div><b>t/m ${fmtShort(x.end)}</b><div class="bar"><i style="width:${Math.round(x.base/max*100)}%;background:var(--kc)"></i></div><div class="mut">totaal ${fmt(Math.round(x.exp))} − gelogde sport ${fmt(Math.round(x.sport))} · inname ${fmt(Math.round(x.intake))} · trend ${fmt(x.slope*7)} kg/week</div></div><div style="text-align:right"><b>${fmt(Math.round(x.base))}</b> kcal/dag</div></li>`).join('')}</ul></div>`
 }
-// NIEUW: omtrekken (cm), één meting per week
-const MEAS=[['taille','Taille'],['arm','Bovenarm'],['been','Bovenbeen']];
-const measDates=()=>Object.keys(st.meas).sort();
-const measDue=()=>{const k=measDates(),l=k[k.length-1];return !l||l<=addDays(today(),-7)};
-const sg=n=>(n>0?'+':'')+fmt(n);
-const spark=v=>{if(v.length<2)return '';const lo=Math.min(...v),hi=Math.max(...v),r=hi-lo||1;return `<svg viewBox="0 0 100 24" width="90" height="24" aria-hidden="true"><polyline points="${v.map((x,i)=>(i/(v.length-1)*98+1).toFixed(1)+','+(22-(x-lo)/r*20).toFixed(1)).join(' ')}" fill="none" stroke="var(--kc)" stroke-width="2" stroke-linejoin="round"/></svg>`};
-function measDelta(key){ // laatste waarde en verschil t.o.v. ongeveer 4 weken eerder
-  const ks=measDates().filter(d=>st.meas[d][key]!=null);
-  if(!ks.length)return null;
-  const L=ks[ks.length-1],target=new Date(addDays(L,-28)+'T12:00:00Z');
-  const cand=ks.filter(d=>d<=addDays(L,-21)&&d>=addDays(L,-35)).sort((a,b)=>Math.abs(new Date(a+'T12:00:00Z')-target)-Math.abs(new Date(b+'T12:00:00Z')-target));
-  return{v:st.meas[L][key],d:cand.length?st.meas[L][key]-st.meas[cand[0]][key]:null}
+// NIEUW: trainingsmodule 2027
+const TRAIN_START='2027-01-01',ANCHOR='2026-12-28'; // week 1 = de week waarin 1 januari 2027 valt
+const SES={A:['Push-ups','Close-grip push-ups','Reverse crunches','Pike push-ups','Plank'],B:['Squats','Reverse lunges','Dead bugs','Side plank','Glute bridges'],C:['Diamond push-ups','Pike push-ups','Bicycle crunches','Superman holds','Plank shoulder taps']};
+const SESN={A:'Training A: borst, triceps en buik',B:'Training B: benen en core',C:'Training C: armen, schouders en buik'};
+const STR=[['press','Dumbbell chest press',3,'8-12'],['row','One-arm dumbbell row',3,'10-12 per arm'],['goblet','Goblet squat',3,'10-15'],['rdl','Dumbbell Romanian deadlift',3,'10-12'],['ohp','Dumbbell shoulder press',2,'10-12'],['curl','Dumbbell bicep curls',3,'10-15'],['tri','Overhead triceps extension',2,'10-15']];
+const MAXKG=16;
+const dowOf=d=>new Date(d+'T12:00:00Z').getUTCDay();
+const mondayOf=d=>addDays(d,-((dowOf(d)+6)%7));
+const weekNo=d=>Math.round((new Date(mondayOf(d)+'T12:00:00Z')-new Date(ANCHOR+'T12:00:00Z'))/6048e5)+1;
+const wt=d=>{const t=st.train[d]||(st.train[d]={});t.c=t.c||{};t.lg=t.lg||{};return t};
+function trainPlan(d){
+  const dow=dowOf(d),wk=weekNo(d);
+  const mor=(name)=>({kind:'ochtend',title:'± 10 min',items:[{id:'mor',name}]});
+  const ses=l=>({kind:'ochtend',title:'± 10 min',items:SES[l].map((n,i)=>({id:l+':'+i,name:n}))});
+  const km={kind:'kravmaga',title:'1 uur',items:[{id:'km',name:'Krav Maga (vaste training)'}]};
+  const kracht={kind:'kracht',title:'35-45 min · verstelbare dumbbells, max ' + MAXKG + ' kg',ex:STR.map(([id,name,sets,rep])=>({id,name,sets,rep}))};
+  if(dow===1)return{title:'Core + Krav Maga',blocks:[mor('Lichte coretraining en mobiliteit'),km]};
+  if(dow===2)return{title:SESN.A,blocks:[ses('A')]};
+  if(dow===3)return{title:SESN.B,blocks:[ses('B')]};
+  if(dow===4)return{title:'Krachttraining',blocks:[mor('Lichte mobiliteit of core'),kracht]};
+  if(dow===5)return{title:SESN.C,blocks:[ses('C')]};
+  if(dow===6){const l=((wk%2)+2)%2===1?'A':'B';return{title:SESN[l]+' (week '+wk+')',blocks:[ses(l)]}}
+  return{title:'Rustdag',rest:true,blocks:[]}
 }
-function measDueCard(){
-  if(date!==today()||!measDue())return '';
-  const k=measDates(),l=k[k.length-1];
-  return `<div class="card"><h2>Wekelijkse meting</h2><div class="mut">${l?'Je laatste meting was op '+fmtDate(l)+'.':'Je hebt nog geen omtrekken gelogd.'} Meet ’s ochtends, ontspannen, op dezelfde plek.</div>${mmsg?`<div class="err">${esc(mmsg)}</div>`:''}<button class="p" data-a="meas" data-d="${today()}" style="width:100%;margin-top:8px">Meting loggen</button></div>`
+function trainProg(d){
+  const p=trainPlan(d);
+  if(p.rest)return{rest:true,done:false,ut:0,ud:0,lt:0,ld:0,sT:0,sD:0,p};
+  const c=(st.train[d]||{}).c||{};
+  let ut=0,ud=0,lt=0,ld=0,sT=0,sD=0;
+  p.blocks.forEach(b=>{
+    (b.items||[]).forEach(i=>{ut++;lt++;if(c[i.id]){ud++;ld++}});
+    (b.ex||[]).forEach(e=>{ut++;lt+=e.sets;sT+=e.sets;let n=0;for(let s=0;s<e.sets;s++)if(c['s:'+e.id+':'+s])n++;ld+=n;sD+=n;if(n===e.sets)ud++});
+  });
+  return{ut,ud,lt,ld,sT,sD,done:lt>0&&ld===lt,p}
 }
-function measCard(){
-  const ds=measDates(),err=mmsg?`<div class="err">${esc(mmsg)}</div>`:'';
-  const add=`<button class="p" data-a="meas" data-d="${today()}" style="width:100%;margin-top:8px">Meting loggen</button>`;
-  if(!ds.length)return `<div class="card"><h2>Omtrekken</h2><div class="mut">Meet één keer per week je taille, bovenarm en bovenbeen (in cm). De app toont dan de verandering over ongeveer 4 weken.</div>${err}${add}</div>`;
-  const rows=MEAS.map(([k,l])=>{
-    const x=measDelta(k);if(!x)return '';
-    const vals=ds.filter(d=>st.meas[d][k]!=null).slice(-12).map(d=>st.meas[d][k]);
-    return `<li class="e"><div><b>${l}</b><div class="mut">${x.d==null?'nog geen vergelijking (± 4 weken data nodig)':sg(x.d)+' cm t.o.v. ± 4 weken eerder'}</div></div>${spark(vals)}<div style="text-align:right;min-width:64px"><b>${fmt(x.v)}</b> cm</div></li>`
-  }).join('');
-  const dT=measDelta('taille'),mus=[measDelta('arm'),measDelta('been')].filter(x=>x&&x.d!=null).map(x=>x.d);
-  let hint='';
-  if(dT&&dT.d!=null&&mus.length){
-    if(dT.d<=-.5&&mus.every(x=>x>=-.3))hint='Je taille daalt terwijl je spiermaten gelijk blijven of stijgen: dat past bij vetverlies met behoud van spier.';
-    else if(dT.d<=-.5&&mus.every(x=>x<=-.5))hint='Ook je spiermaten dalen: mogelijk verlies je ook spier. Overweeg een kleiner tekort, voldoende eiwit en zwaardere training.'
+function lastLog(id,before){
+  const ds=Object.keys(st.train).filter(d=>d<before&&(st.train[d].lg||{})[id]).sort();
+  return ds.length?st.train[ds[ds.length-1]].lg[id]:null
+}
+const TK={ochtend:'var(--kc)',kracht:'var(--pr)',kravmaga:'#c98a00'},TKN={ochtend:'Ochtendtraining',kracht:'Krachttraining',kravmaga:'Krav Maga'};
+const cbStyle='width:26px;height:26px;padding:0;flex:none;accent-color:var(--pr)';
+const lblStyle='display:flex;gap:12px;align-items:center;flex:1;margin:0;min-height:44px;font-size:1rem;color:var(--ink)';
+const chk=(id,label,on)=>`<li class="e"><label style="${lblStyle}"><input type="checkbox" data-a="tk" data-id="${id}" ${on?'checked':''} style="${cbStyle}"><span style="${on?'text-decoration:line-through;color:var(--mut)':''}">${esc(label)}</span></label></li>`;
+function setRows(e,c,lg){
+  const last=lastLog(e.id,date)||{},cur=lg[e.id]||{},r0=(e.rep.match(/^\d+/)||[''])[0];
+  let h='';
+  for(let n=0;n<e.sets;n++){
+    const on=c['s:'+e.id+':'+n],o=cur[n]||{},l=last[n]||last[0]||{};
+    h+=`<div class="row" style="padding:2px 0"><label style="${lblStyle};flex:0 0 100px;font-size:.95rem"><input type="checkbox" data-a="tk" data-id="s:${e.id}:${n}" ${on?'checked':''} style="${cbStyle}">Set ${n+1}</label><input data-lg="${e.id}:${n}:w" inputmode="decimal" placeholder="${l.w!=null?fmt(l.w):'kg'}" value="${o.w!=null?fmt(o.w):''}" aria-label="Gewicht in kg, set ${n+1}" style="flex:1;min-width:0"><span class="mut" style="flex:0 0 auto">kg ×</span><input data-lg="${e.id}:${n}:r" inputmode="numeric" placeholder="${(last[n]||{}).r!=null?fmt(last[n].r):r0}" value="${o.r!=null?fmt(o.r):''}" aria-label="Herhalingen, set ${n+1}" style="flex:1;min-width:0"></div>`
   }
-  return `<div class="card"><h2>Omtrekken</h2><ul>${rows}</ul>${hint?`<div style="margin-top:8px">${hint}</div>`:''}<div class="mut" style="margin-top:8px">Verschillen onder ± 0,5 cm zijn meetruis.</div>
-  <h2 style="margin-top:14px">Metingen</h2><ul>${ds.slice().reverse().slice(0,8).map(d=>`<li class="e"><div><b>${fmtShort(d)}</b><div class="mut">${MEAS.filter(([k])=>st.meas[d][k]!=null).map(([k,l])=>l+' '+fmt(st.meas[d][k])).join(' · ')}</div></div><button class="i" data-a="meas" data-d="${d}" aria-label="Meting aanpassen">✎</button><button class="i" data-a="delmeas" data-d="${d}" aria-label="Meting verwijderen">✕</button></li>`).join('')}</ul>${err}${add}</div>`
+  return h
+}
+function trainCard(){
+  if(date<TRAIN_START)return `<div class="card"><h2>Training</h2><div class="mut">Het trainingsplan start op 1 januari 2027.</div></div>`;
+  const p=trainPlan(date),t=st.train[date]||{},c=t.c||{},lg=t.lg||{};
+  if(p.rest)return `<div class="card" style="border-left:4px solid var(--pr)"><h2>Rustdag</h2><div class="mut">Geen verplichte training. Optioneel: wandelen of mobiliteit.</div><ul>${chk('o:walk','Wandelen (optioneel)',c['o:walk'])}${chk('o:mob','Mobiliteit (optioneel)',c['o:mob'])}</ul></div>`;
+  const pr=trainProg(date),pct=Math.round(pr.ld/pr.lt*100);
+  const blocks=p.blocks.map(b=>{
+    const head=`<div class="tag" style="text-transform:uppercase;letter-spacing:.04em;margin-top:12px;border-left:4px solid ${TK[b.kind]};padding-left:8px">${TKN[b.kind]} · ${esc(b.title)}</div>`;
+    if(b.items)return head+`<ul>${b.items.map(i=>chk(i.id,i.name,c[i.id])).join('')}</ul>`;
+    return head+b.ex.map(e=>{
+      let n=0;for(let s=0;s<e.sets;s++)if(c['s:'+e.id+':'+s])n++;
+      return `<details data-ex="${e.id}" ${openEx[e.id]===false?'':'open'} style="border-top:1px solid var(--line);padding:4px 0"><summary style="min-height:44px;display:flex;align-items:center;gap:8px;cursor:pointer"><b style="flex:1">${esc(e.name)}</b><span class="mut">${e.sets} × ${esc(e.rep)} · ${n}/${e.sets}</span><span aria-hidden="true">▾</span></summary>${setRows(e,c,lg)}</details>`
+    }).join('')
+  }).join('');
+  return `<div class="card" style="border-left:4px solid var(--pr)"><div class="mut">${date===today()?'Training van vandaag':'Training'}</div><h2>${esc(p.title)}</h2>
+  <div class="row sp"><span>${pr.ud} van ${pr.ut} oefeningen voltooid · ${pr.ut-pr.ud} open</span><span class="mut" style="flex:0 0 auto">${pct}%</span></div>
+  ${pr.sT?`<div class="mut">${pr.sD} van ${pr.sT} sets afgevinkt</div>`:''}
+  <div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%;background:var(--pr)"></i></div>
+  ${pr.done?`<div role="status" style="margin:8px 0;padding:10px;border-radius:10px;background:var(--tr);color:var(--pr);font-weight:700">✓ Training voltooid!</div>`:''}
+  ${blocks}</div>`
+}
+// Geschiedenis: consistentie per week en laatste dagen
+function weekStats(n){
+  const T=today(),mon=mondayOf(T),rows=[];
+  for(let i=0;i<n;i++){
+    const m=addDays(mon,-7*i);let pl=0,dn=0;
+    for(let j=0;j<6;j++){const d=addDays(m,j);if(d<TRAIN_START||d>T)continue;const pr=trainProg(d);if(d===T&&!pr.done)continue;pl++;if(pr.done)dn++}
+    if(pl)rows.push({m,pl,dn})
+  }
+  return rows
+}
+function trainHistCard(){
+  const T=today(),wk=weekStats(8);
+  if(!wk.length&&!Object.keys(st.train).length)return '';
+  const w4=wk.slice(0,4),pl=w4.reduce((a,x)=>a+x.pl,0),dn=w4.reduce((a,x)=>a+x.dn,0);
+  const days=[];
+  for(let i=0;i<14;i++){
+    const d=addDays(T,-i);if(d<TRAIN_START)break;
+    const pr=trainProg(d);
+    days.push(`<li class="e"><button style="flex:1;text-align:left;border:0;background:none" data-a="goto" data-d="${d}"><b style="text-transform:capitalize">${fmtDate(d)}</b><div class="mut">${esc(pr.p.title)} · ${pr.rest?'rustdag':pr.done?'✓ voltooid':pr.ud+' van '+pr.ut+' oefeningen'}</div></button></li>`)
+  }
+  return `<div class="card"><h2>Training</h2>
+  <div>Consistentie laatste 4 weken: <b>${pl?Math.round(dn/pl*100):0}%</b> <span class="mut">(${dn} van ${pl} trainingsdagen volledig afgevinkt)</span></div>
+  <ul>${wk.map(x=>`<li class="e"><div><b>Week van ${fmtShort(x.m)}</b><div class="bar"><i style="width:${Math.round(x.dn/x.pl*100)}%;background:var(--pr)"></i></div></div><div style="text-align:right;min-width:56px"><b>${x.dn}</b>/${x.pl}</div></li>`).join('')}</ul>
+  <h2 style="margin-top:14px">Laatste dagen</h2><ul>${days.join('')}</ul></div>`
+}
+// Geschiedenis: voortgang per krachtoefening (progressieve overbelasting)
+const spark=v=>{if(v.length<2)return '';const lo=Math.min(...v),hi=Math.max(...v),r=hi-lo||1;return `<svg viewBox="0 0 100 24" width="90" height="24" aria-hidden="true"><polyline points="${v.map((x,i)=>(i/(v.length-1)*98+1).toFixed(1)+','+(22-(x-lo)/r*20).toFixed(1)).join(' ')}" fill="none" stroke="var(--kc)" stroke-width="2" stroke-linejoin="round"/></svg>`};
+function exSessions(id){
+  return Object.keys(st.train).sort().map(d=>{
+    const lg=(st.train[d].lg||{})[id];if(!lg)return null;
+    const sets=Object.keys(lg).sort((a,b)=>a-b).map(n=>lg[n]).filter(x=>x.w>0&&x.r>0);
+    if(!sets.length)return null;
+    return{d,sets,topW:Math.max(...sets.map(x=>x.w)),vol:sets.reduce((a,x)=>a+x.w*x.r,0)}
+  }).filter(Boolean)
+}
+function ovl(cur,prev){
+  const up=t=>`<span style="color:var(--pr);font-weight:600">${t}</span>`;
+  if(!prev)return '<span class="mut">eerste sessie</span>';
+  if(cur.topW>prev.topW)return up('↑ zwaarder gewicht');
+  if(cur.topW===prev.topW&&cur.vol>prev.vol)return up('↑ meer volume');
+  if(cur.topW===prev.topW&&cur.vol===prev.vol)return '<span class="mut">= gelijk aan vorige sessie</span>';
+  return '<span style="color:var(--over);font-weight:600">↓ lager dan vorige sessie</span>'
+}
+function strengthCard(){
+  const rows=STR.map(([id,name,sets,rep])=>{
+    const ss=exSessions(id);if(!ss.length)return '';
+    const cur=ss[ss.length-1],prev=ss[ss.length-2],rmax=+rep.match(/-(\d+)/)[1];
+    const reached=cur.sets.length>=sets&&cur.sets.every(x=>x.r>=rmax&&x.w===cur.topW);
+    const tip=reached?(cur.topW<MAXKG?' Alle sets op '+rmax+'+ herhalingen: probeer volgende keer zwaarder.':' Je zit op het maximum van '+MAXKG+' kg: verhoog herhalingen of tempo.'):'';
+    return `<li class="e"><div><b>${esc(name)}</b><div class="mut">${fmtShort(cur.d)}: ${cur.sets.map(x=>fmt(x.w)+' × '+fmt(x.r)).join(' · ')}</div><div>${ovl(cur,prev)}${tip?` <span class="mut">${tip}</span>`:''}</div></div>${spark(ss.slice(-10).map(x=>x.vol))}</li>`
+  }).join('');
+  if(!rows)return `<div class="card"><h2>Krachtvoortgang</h2><div class="mut">Vul bij de donderdagtraining per set gewicht en herhalingen in. Hier zie je dan per oefening of je progressieve overbelasting toepast.</div></div>`;
+  return `<div class="card"><h2>Krachtvoortgang</h2><ul>${rows}</ul><div class="mut" style="margin-top:8px">Vergeleken met de vorige sessie. Zwaarder gewicht of meer totaalvolume (kg × herhalingen) telt als progressie.</div></div>`
 }
 function weightCard(){
   const ks=wKeys();
@@ -214,12 +304,11 @@ function vToday(){
   const d=day(),t=dayTot(d),mt=mealTot(d),has=d.ae.length>0,sp=sportTot(d),net=t.k-sp;
   return `<div class="row"><button class="i" data-a="prev" aria-label="Vorige dag">‹</button><div class="date">${fmtDate(date)}</div><button class="i" data-a="next" aria-label="Volgende dag">›</button></div>
   <div class="row" style="margin:8px 0 12px"><button data-a="today">Vandaag</button><button data-a="newday">Nieuwe dag</button></div>
-  ${bar('Netto calorieën',net,st.s.kcal,'kcal','var(--kc)')}<div class="mut" style="text-align:center;margin:-4px 0 10px">Gegeten: ${fmt(t.k)} kcal − sport: ${fmt(sp)} kcal</div>${bar('Eiwitten',t.p,st.s.prot,'g','var(--pr)')}
+  ${trainCard()}${bar('Netto calorieën',net,st.s.kcal,'kcal','var(--kc)')}<div class="mut" style="text-align:center;margin:-4px 0 10px">Gegeten: ${fmt(t.k)} kcal − sport: ${fmt(sp)} kcal</div>${bar('Eiwitten',t.p,st.s.prot,'g','var(--pr)')}
   <div class="card"><h2>Toevoegen</h2><textarea id="in" placeholder="138 144 2&#10;450 54&#10;100g banaan&#10;125g sateschnitzel a 253 19,6&#10;ae 200g aardappelen&#10;50% ae" aria-label="Invoer"></textarea>
   ${errs.length?`<div class="err">${errs.map(esc).join('<br>')}<br>Er is niets opgeslagen.</div>`:''}
   <button class="p" data-a="add" style="width:100%;margin-top:8px">Toevoegen</button></div>
   <div class="card"><h2>Sport en verbranding</h2><div class="mut">Geschatte verbranding wordt van je calorieën afgetrokken. Eiwitten blijven gelijk.</div><button class="p" data-a="addsport" style="width:100%;margin-top:8px">Sport toevoegen</button>${exercisesOf(d).length?`<ul>${exercisesOf(d).map(e=>`<li class="e"><div>${esc(e.name)}<div class="mut">${fmt(e.minutes)} min · geschat</div></div><div style="text-align:right"><b>−${fmt(e.kcal)}</b> kcal</div><button class="i" data-a="delsport" data-id="${e.id}" aria-label="Sport verwijderen">✕</button></li>`).join('')}</ul><div class="mut">Totaal sport: −${fmt(sp)} kcal</div>`:'<div class="mut" style="margin-top:8px">Nog geen sport geregistreerd.</div>'}</div>
-  ${measDueCard()}
   <div class="card"><h2>Gewicht</h2><div class="row sp"><div class="big">${st.weights[date]!=null?fmt(st.weights[date])+' kg':'–'}</div><button class="p" data-a="weight">${st.weights[date]!=null?'Aanpassen':'Gewicht loggen'}</button>${st.weights[date]!=null?'<button class="i" data-a="delweight" aria-label="Gewicht verwijderen">✕</button>':''}</div>${wmsg?`<div class="err">${esc(wmsg)}</div>`:''}</div>
   ${has?`<div class="card"><h2>Avondmaaltijd (ae) · nog niet geteld</h2>
   <div class="big">${fmt(mt.k)} kcal · ${fmt(mt.p)} g eiwit</div>
@@ -243,7 +332,7 @@ function vHist(){
     const k=addDays(today(),-i),d=day(k),raw=dayTot(d),net=raw.k-sportTot(d);
     ch.push(`<i title="${k}" style="height:${Math.max(0,Math.min(100,net/st.s.kcal*100))}%${net>st.s.kcal?';background:var(--over)':''}"></i>`)
   }
-  return `<h1>Geschiedenis</h1>${weightCard()}${weeklyCard()}${measCard()}<div class="card"><h2>Laatste 7 dagen (${act.length} dagen met invoer)</h2>
+  return `<h1>Geschiedenis</h1>${weightCard()}${weeklyCard()}${trainHistCard()}${strengthCard()}<div class="card"><h2>Laatste 7 dagen (${act.length} dagen met invoer)</h2>
   <div>Gemiddeld <b>${fmt(ak)} kcal</b> (${Math.round(ak/st.s.kcal*100)}%) · <b>${fmt(ap)} g eiwit</b> (${Math.round(ap/st.s.prot*100)}%)</div>
   <div class="ch" aria-label="Kcal per dag, laatste 14 dagen">${ch.join('')}</div><div class="mut">kcal t.o.v. doel, laatste 14 dagen</div></div>
   <div class="card">${rows.length?`<ul>${rows.map(r=>`<li class="e"><button style="flex:1;text-align:left;border:0;background:none" data-a="goto" data-d="${r.k}"><b style="text-transform:capitalize">${fmtDate(r.k)}</b><div class="mut">${fmt(r.t.k)} kcal (${r.pk}%) · ${fmt(r.t.p)} g eiwit (${r.pp}%)</div></button></li>`).join('')}</ul>`:'<div class="mut">Nog geen dagen geregistreerd.</div>'}</div>`
@@ -346,20 +435,10 @@ document.addEventListener('click',async ev=>{
     return done()
   }
 
-  // NIEUW: omtrekken loggen, aanpassen en verwijderen
-  if(a==='meas'){
-    const d=b.dataset.d||today(),cur=st.meas[d]||{};
-    const v=await ask('Meting '+fmtDate(d),MEAS.map(([k,l])=>[l+' (cm, leeg = overslaan)',cur[k]!=null?fmt(cur[k]):'']));
-    if(!v)return;
-    const o={};let ok=true;
-    MEAS.forEach(([k],i)=>{const t=v[i].trim();if(!t)return;const n=num(t);if(!(n>=10&&n<=300))ok=false;else o[k]=Math.round(n*10)/10});
-    if(!ok||!Object.keys(o).length){mmsg='Vul minstens één maat in, tussen 10 en 300 cm.';return render()}
-    st.meas[d]=o;mmsg='';
-    return done()
-  }
-
-  if(a==='delmeas'){
-    delete st.meas[b.dataset.d];mmsg='';
+  // NIEUW: training afvinken
+  if(a==='tk'){
+    const t=wt(date),id=b.dataset.id;
+    if(t.c[id])delete t.c[id];else t.c[id]=1;
     return done()
   }
 
@@ -449,7 +528,7 @@ document.addEventListener('click',async ev=>{
     try{
       const j=JSON.parse(t),x=j.data||j;
       if(!x.s||!x.days||!x.lib)throw 0;
-      st=x;st.weights=st.weights||{};st.meas=st.meas||{}; // NIEUW: oude back-ups zonder gewichten
+      st=x;st.weights=st.weights||{};st.train=st.train||{}; // NIEUW: oude back-ups zonder gewichten
       msg='Back-up teruggezet.';
       return done()
     }catch(e){
@@ -468,10 +547,26 @@ document.addEventListener('click',async ev=>{
   }
 });
 
+// NIEUW: gewicht/herhalingen per set opslaan (zonder te herrenderen)
+document.addEventListener('change',ev=>{
+  const i=ev.target.closest&&ev.target.closest('[data-lg]');
+  if(!i)return;
+  const [ex,n,f]=i.dataset.lg.split(':'),t=wt(date),v=i.value.trim();
+  const sets=t.lg[ex]=t.lg[ex]||{},o=sets[n]=sets[n]||{};
+  if(!v)delete o[f];
+  else{
+    const x=num(v);
+    if(!(x>0&&x<1000)){i.value=o[f]!=null?fmt(o[f]):'';return}
+    o[f]=x
+  }
+  save()
+});
+document.addEventListener('toggle',ev=>{const d=ev.target;if(d.dataset&&d.dataset.ex)openEx[d.dataset.ex]=d.open},true);
+
 (async()=>{
   try{
     const s=await idbGet('state');
-    if(s&&s.s){st=s;st.weights=st.weights||{};st.meas=st.meas||{}} // NIEUW: bestaande data krijgt een gewichtenlijst
+    if(s&&s.s){st=s;st.weights=st.weights||{};st.train=st.train||{}} // NIEUW: bestaande data krijgt een gewichtenlijst
   }catch(e){}
   render()
 })();
