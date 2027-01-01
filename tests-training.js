@@ -13,7 +13,7 @@ const click=async(a,data={})=>L.click({target:{closest:()=>({dataset:{a,...data}
 const change=(lg,value)=>L.change({target:{closest:()=>({dataset:{lg},value})}});
 const go=d=>run(`date=${JSON.stringify(d)}`);
 const prog=d=>JSON.parse(run(`JSON.stringify((p=>({ut:p.ut,ud:p.ud,lt:p.lt,ld:p.ld,sT:p.sT,sD:p.sD,done:p.done,rest:!!p.rest,title:p.p.title}))(trainProg(${JSON.stringify(d)})))`));
-const names=d=>JSON.parse(run(`JSON.stringify(trainPlan(${JSON.stringify(d)}).blocks.flatMap(b=>(b.items||[]).map(i=>i.name).concat((b.ex||[]).map(e=>e.name))))`));
+const names=d=>JSON.parse(run(`JSON.stringify(trainPlan(${JSON.stringify(d)}).blocks.flatMap(b=>(b.rounds?b.rounds[0].items:(b.items||[])).map(i=>i.name).concat((b.ex||[]).map(e=>e.name))))`));
 let fails=0;
 const t=async(n,f)=>{try{run('st=JSON.parse(JSON.stringify(DEF))');await f();console.log('ok    '+n)}catch(e){fails++;console.log('FOUT  '+n+': '+e.message)}};
 (async()=>{
@@ -61,17 +61,31 @@ await t('5 zaterdag wisselt wekelijks A/B',()=>{
   assert.strictEqual(n('2027-01-30'),'Push-ups');
   assert.ok(prog('2027-01-09').title.includes('week 2'));
 });
+await t('5b twee rondes, ook op zaterdag (A en B zoals di/wo)',async()=>{
+  for(const d of ['2027-01-05','2027-01-06','2027-01-02','2027-01-09','2027-01-08']){
+    assert.strictEqual(prog(d).ut,10,d);
+    const h=run('date='+JSON.stringify(d)+';trainCard()');
+    assert.ok(h.includes('Ronde 1')&&h.includes('Ronde 2'),d);
+  }
+  assert.ok(run('date="2027-01-02";trainCard()').includes('Training A: borst, triceps en buik'));
+  assert.ok(run('date="2027-01-09";trainCard()').includes('Training B: benen en core'));
+  go('2027-01-02');await click('tk',{id:'A:0'});
+  assert.strictEqual(prog('2027-01-02').ud,1);assert.strictEqual(prog('2027-01-05').ud,0);
+  assert.ok(!run('date="2027-01-07";trainCard()').includes('Ronde 2'),'donderdag blijft ongewijzigd');
+});
 await t('6 historie blijft correct, voltooid-melding, niet-afgevinkt telt niet',async()=>{
   go('2027-01-05');
-  for(const i of [0,1,2,3])await click('tk',{id:'A:'+i});
+  for(const i of [0,1,2,3,4])await click('tk',{id:'A:'+i});
+  assert.strictEqual(prog('2027-01-05').done,false,'ronde 1 alleen is niet genoeg');
+  for(const i of [0,1,2,3])await click('tk',{id:'A:'+i+':2'});
   assert.strictEqual(prog('2027-01-05').done,false);
   assert.ok(!run('trainCard()').includes('Training voltooid'));
-  await click('tk',{id:'A:4'});
+  await click('tk',{id:'A:4:2'});
   assert.strictEqual(prog('2027-01-05').done,true);
   assert.ok(run('trainCard()').includes('Training voltooid'));
   go('2027-01-06');await click('tk',{id:'B:0'});
-  go('2027-01-05');assert.strictEqual(prog('2027-01-05').ud,5);assert.strictEqual(prog('2027-01-06').ud,1);
-  const h=run('trainHistCard()');assert.ok(h.includes('voltooid')&&h.includes('1 van 5'));
+  go('2027-01-05');assert.strictEqual(prog('2027-01-05').ud,10);assert.strictEqual(prog('2027-01-06').ud,1);
+  const h=run('trainHistCard()');assert.ok(h.includes('voltooid')&&h.includes('1 van 10'));
   assert.ok(run('vHist()').includes('Krachtvoortgang'));
 });
 await t('7 gewicht/herhalingen opslaan en progressie herkennen',async()=>{

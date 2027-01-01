@@ -1,4 +1,4 @@
-const APP_VERSION='3.0.0'; // Verhoog dit nummer bij een nieuwe release
+const APP_VERSION='3.0.1'; // Verhoog dit nummer bij een nieuwe release
 const TZ='Europe/Amsterdam';
 const iso=d=>new Intl.DateTimeFormat('sv-SE',{timeZone:TZ}).format(d);
 const today=()=>iso(new Date());
@@ -80,7 +80,7 @@ const wt=d=>{const t=st.train[d]||(st.train[d]={});t.c=t.c||{};t.lg=t.lg||{};ret
 function trainPlan(d){
   const dow=dowOf(d),wk=weekNo(d);
   const mor=(name)=>({kind:'ochtend',title:'± 10 min',items:[{id:'mor',name}]});
-  const ses=l=>({kind:'ochtend',title:'± 10 min',items:SES[l].map((n,i)=>({id:l+':'+i,name:n}))});
+  const ses=l=>({kind:'ochtend',title:'2 rondes · ± 10 min',rounds:[1,2].map(r=>({name:'Ronde '+r,items:SES[l].map((n,i)=>({id:r===1?l+':'+i:l+':'+i+':2',name:n}))}))});
   const km={kind:'kravmaga',title:'1 uur',items:[{id:'km',name:'Krav Maga (vaste training)'}]};
   const kracht={kind:'kracht',title:'35-45 min · verstelbare dumbbells, max ' + MAXKG + ' kg',ex:STR.map(([id,name,sets,rep])=>({id,name,sets,rep}))};
   if(dow===1)return{title:'Core + Krav Maga',blocks:[mor('Lichte coretraining en mobiliteit'),km]};
@@ -98,6 +98,7 @@ function trainProg(d){
   let ut=0,ud=0,lt=0,ld=0,sT=0,sD=0;
   p.blocks.forEach(b=>{
     (b.items||[]).forEach(i=>{ut++;lt++;if(c[i.id]){ud++;ld++}});
+    (b.rounds||[]).forEach(r=>r.items.forEach(i=>{ut++;lt++;if(c[i.id]){ud++;ld++}}));
     (b.ex||[]).forEach(e=>{ut++;lt+=e.sets;sT+=e.sets;let n=0;for(let s=0;s<e.sets;s++)if(c['s:'+e.id+':'+s])n++;ld+=n;sD+=n;if(n===e.sets)ud++});
   });
   return{ut,ud,lt,ld,sT,sD,done:lt>0&&ld===lt,p}
@@ -126,6 +127,7 @@ function trainCard(){
   const pr=trainProg(date),pct=Math.round(pr.ld/pr.lt*100);
   const blocks=p.blocks.map(b=>{
     const head=`<div class="tag" style="text-transform:uppercase;letter-spacing:.04em;margin-top:12px;border-left:4px solid ${TK[b.kind]};padding-left:8px">${TKN[b.kind]} · ${esc(b.title)}</div>`;
+    if(b.rounds)return head+b.rounds.map(r=>`<div style="margin-top:8px;font-weight:600">${r.name}</div><ul>${r.items.map(i=>chk(i.id,i.name,c[i.id])).join('')}</ul>`).join('');
     if(b.items)return head+`<ul>${b.items.map(i=>chk(i.id,i.name,c[i.id])).join('')}</ul>`;
     return head+b.ex.map(e=>{
       let n=0;for(let s=0;s<e.sets;s++)if(c['s:'+e.id+':'+s])n++;
