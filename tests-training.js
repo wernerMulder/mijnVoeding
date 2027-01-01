@@ -73,6 +73,22 @@ await t('5b twee rondes, ook op zaterdag (A en B zoals di/wo)',async()=>{
   assert.strictEqual(prog('2027-01-02').ud,1);assert.strictEqual(prog('2027-01-05').ud,0);
   assert.ok(!run('date="2027-01-07";trainCard()').includes('Ronde 2'),'donderdag blijft ongewijzigd');
 });
+await t('5c kaart dicht bij voltooid, handmatig in-/uitklappen',async()=>{
+  go('2027-01-06');
+  assert.ok(run('trainCard()').includes('Ronde 1'),'onvoltooid = open');
+  await click('ttoggle');assert.ok(!run('trainCard()').includes('Ronde 1'));assert.ok(run('trainCard()').includes('0 van 10'));
+  await click('ttoggle');assert.ok(run('trainCard()').includes('Ronde 1'));
+  for(let r of ['','::2'])for(let i=0;i<5;i++)await click('tk',{id:'B:'+i+(r?':2':'')});
+  assert.strictEqual(prog('2027-01-06').done,true);
+  assert.ok(!run('trainCard()').includes('Ronde 1'),'dicht na laatste vinkje');
+  await click('ttoggle');assert.ok(run('trainCard()').includes('Ronde 1'),'handmatig openen werkt');
+  await click('tk',{id:'B:0'});assert.ok(run('trainCard()').includes('Ronde 1'),'onvoltooid = open');
+  await click('tk',{id:'B:0'});assert.ok(!run('trainCard()').includes('Ronde 1'),'opnieuw voltooid = weer dicht');
+});
+await t('5d sport toevoegen: standaard krachttraining en 10 minuten',()=>{
+  const src=fs.readFileSync(__dirname+'/app.js','utf8');
+  assert.ok(src.includes("['Activiteit','Krachttraining',1,")&&src.includes("['Duur in minuten','10']"));
+});
 await t('6 historie blijft correct, voltooid-melding, niet-afgevinkt telt niet',async()=>{
   go('2027-01-05');
   for(const i of [0,1,2,3,4])await click('tk',{id:'A:'+i});
@@ -82,7 +98,8 @@ await t('6 historie blijft correct, voltooid-melding, niet-afgevinkt telt niet',
   assert.ok(!run('trainCard()').includes('Training voltooid'));
   await click('tk',{id:'A:4:2'});
   assert.strictEqual(prog('2027-01-05').done,true);
-  assert.ok(run('trainCard()').includes('Training voltooid'));
+  assert.ok(run('trainCard()').includes('Toon')&&!run('trainCard()').includes('Ronde 1'),'kaart klapt dicht bij voltooid');
+  await click('ttoggle');assert.ok(run('trainCard()').includes('Training voltooid'));
   go('2027-01-06');await click('tk',{id:'B:0'});
   go('2027-01-05');assert.strictEqual(prog('2027-01-05').ud,10);assert.strictEqual(prog('2027-01-06').ud,1);
   const h=run('trainHistCard()');assert.ok(h.includes('voltooid')&&h.includes('1 van 10'));

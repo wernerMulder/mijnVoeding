@@ -1,4 +1,4 @@
-const APP_VERSION='3.0.1'; // Verhoog dit nummer bij een nieuwe release
+const APP_VERSION='3.1.0'; // Verhoog dit nummer bij een nieuwe release
 const TZ='Europe/Amsterdam';
 const iso=d=>new Intl.DateTimeFormat('sv-SE',{timeZone:TZ}).format(d);
 const today=()=>iso(new Date());
@@ -16,6 +16,7 @@ const DEF={s:{kcal:1900,prot:120,w:74.5,h:174,age:34,name:'Mijn Voeding'},days:{
 let st=JSON.parse(JSON.stringify(DEF)),date=today(),tab='today',msg='',errs=[];
 let wmsg=''; // NIEUW: foutmelding bij gewicht loggen
 let openEx={}; // NIEUW: welke krachtoefeningen zijn uitgeklapt
+let tcol={}; // NIEUW: handmatig in-/uitklappen van de trainingskaart per datum
 
 // Opslag (IndexedDB)
 const db=new Promise((res,rej)=>{try{const r=indexedDB.open('mijnvoeding',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
@@ -125,6 +126,8 @@ function trainCard(){
   const p=trainPlan(date),t=st.train[date]||{},c=t.c||{},lg=t.lg||{};
   if(p.rest)return `<div class="card" style="border-left:4px solid var(--pr)"><h2>Rustdag</h2><div class="mut">Geen verplichte training. Optioneel: wandelen of mobiliteit.</div><ul>${chk('o:walk','Wandelen (optioneel)',c['o:walk'])}${chk('o:mob','Mobiliteit (optioneel)',c['o:mob'])}</ul></div>`;
   const pr=trainProg(date),pct=Math.round(pr.ld/pr.lt*100);
+  const col=tcol[date]!==undefined?tcol[date]:pr.done; // standaard dicht zodra de training voltooid is
+  if(col)return `<div class="card" style="border-left:4px solid var(--pr)"><div class="row sp"><div><div class="mut">${date===today()?'Training van vandaag':'Training'}</div><b>${pr.done?'✓ ':''}${esc(p.title)}${pr.done?' voltooid':''}</b></div><button data-a="ttoggle" aria-expanded="false" style="flex:0 0 auto">Toon</button></div><div class="mut" style="margin-top:4px">${pr.ud} van ${pr.ut} oefeningen voltooid</div><div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%;background:var(--pr)"></i></div></div>`;
   const blocks=p.blocks.map(b=>{
     const head=`<div class="tag" style="text-transform:uppercase;letter-spacing:.04em;margin-top:12px;border-left:4px solid ${TK[b.kind]};padding-left:8px">${TKN[b.kind]} · ${esc(b.title)}</div>`;
     if(b.rounds)return head+b.rounds.map(r=>`<div style="margin-top:8px;font-weight:600">${r.name}</div><ul>${r.items.map(i=>chk(i.id,i.name,c[i.id])).join('')}</ul>`).join('');
@@ -134,8 +137,8 @@ function trainCard(){
       return `<details data-ex="${e.id}" ${openEx[e.id]===false?'':'open'} style="border-top:1px solid var(--line);padding:4px 0"><summary style="min-height:44px;display:flex;align-items:center;gap:8px;cursor:pointer"><b style="flex:1">${esc(e.name)}</b><span class="mut">${e.sets} × ${esc(e.rep)} · ${n}/${e.sets}</span><span aria-hidden="true">▾</span></summary>${setRows(e,c,lg)}</details>`
     }).join('')
   }).join('');
-  return `<div class="card" style="border-left:4px solid var(--pr)"><div class="mut">${date===today()?'Training van vandaag':'Training'}</div><h2>${esc(p.title)}</h2>
-  <div class="row sp"><span>${pr.ud} van ${pr.ut} oefeningen voltooid · ${pr.ut-pr.ud} open</span><span class="mut" style="flex:0 0 auto">${pct}%</span></div>
+  return `<div class="card" style="border-left:4px solid var(--pr)"><div class="row sp"><div><div class="mut">${date===today()?'Training van vandaag':'Training'}</div><h2 style="margin:0">${esc(p.title)}</h2></div><button data-a="ttoggle" aria-expanded="true" style="flex:0 0 auto">Inklappen</button></div>
+  <div class="row sp" style="margin-top:8px"><span>${pr.ud} van ${pr.ut} oefeningen voltooid · ${pr.ut-pr.ud} open</span><span class="mut" style="flex:0 0 auto">${pct}%</span></div>
   ${pr.sT?`<div class="mut">${pr.sD} van ${pr.sT} sets afgevinkt</div>`:''}
   <div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%;background:var(--pr)"></i></div>
   ${pr.done?`<div role="status" style="margin:8px 0;padding:10px;border-radius:10px;background:var(--tr);color:var(--pr);font-weight:700">✓ Training voltooid!</div>`:''}
@@ -397,8 +400,8 @@ document.addEventListener('click',async ev=>{
 
   if(a==='addsport'){
     const v=await ask('Sport toevoegen',[
-      ['Activiteit','HIIT',1,Object.keys(exerciseKcalPerMinute)],
-      ['Duur in minuten','20']
+      ['Activiteit','Krachttraining',1,Object.keys(exerciseKcalPerMinute)],
+      ['Duur in minuten','10']
     ],'Toevoegen');
     if(!v)return;
     const name=v[0].trim(),minutes=num(v[1]);
@@ -439,9 +442,16 @@ document.addEventListener('click',async ev=>{
 
   // NIEUW: training afvinken
   if(a==='tk'){
-    const t=wt(date),id=b.dataset.id;
+    const t=wt(date),id=b.dataset.id,was=trainProg(date).done;
     if(t.c[id])delete t.c[id];else t.c[id]=1;
+    if(!was&&trainProg(date).done)delete tcol[date]; // net voltooid: klap de kaart dicht
     return done()
+  }
+
+  if(a==='ttoggle'){
+    const cur=tcol[date]!==undefined?tcol[date]:trainProg(date).done;
+    tcol[date]=!cur;
+    return render()
   }
 
   if(a==='del'){
